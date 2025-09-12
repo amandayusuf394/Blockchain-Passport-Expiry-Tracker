@@ -7,6 +7,8 @@
 (define-constant ERR_INVALID_PASSPORT_NUMBER (err u104))
 (define-constant ERR_TOO_MANY_PASSPORTS (err u105))
 
+(define-constant ERR_INVALID_NOTIFICATION_DAYS (err u106))
+
 (define-map passports
     { owner: principal, passport-number: (string-ascii 20) }
     {
@@ -212,5 +214,93 @@
     (begin
         (var-set current-block (+ (var-get current-block) blocks))
         (ok true)
+    )
+)
+
+
+
+(define-map notification-preferences
+    { owner: principal, passport-number: (string-ascii 20) }
+    { alert-days-before: uint, enabled: bool }
+)
+
+(define-public (set-notification-preference 
+    (passport-number (string-ascii 20))
+    (alert-days-before uint)
+)
+    (let ((passport-exists (is-some (map-get? passports { owner: tx-sender, passport-number: passport-number }))))
+        (asserts! passport-exists ERR_PASSPORT_NOT_FOUND)
+        (asserts! (> alert-days-before u0) ERR_INVALID_NOTIFICATION_DAYS)
+        (asserts! (<= alert-days-before u365) ERR_INVALID_NOTIFICATION_DAYS)
+        
+        (map-set notification-preferences
+            { owner: tx-sender, passport-number: passport-number }
+            { alert-days-before: alert-days-before, enabled: true }
+        )
+        (ok true)
+    )
+)
+
+(define-public (toggle-notification 
+    (passport-number (string-ascii 20))
+    (enabled bool)
+)
+    (let ((notification-data (map-get? notification-preferences { owner: tx-sender, passport-number: passport-number })))
+        (asserts! (is-some notification-data) ERR_PASSPORT_NOT_FOUND)
+        
+        (match notification-data
+            notification-info
+            (begin
+                (map-set notification-preferences
+                    { owner: tx-sender, passport-number: passport-number }
+                    (merge notification-info { enabled: enabled })
+                )
+                (ok true)
+            )
+            ERR_PASSPORT_NOT_FOUND
+        )
+    )
+)
+
+(define-read-only (get-notification-preference (owner principal) (passport-number (string-ascii 20)))
+    (ok (map-get? notification-preferences { owner: owner, passport-number: passport-number }))
+)
+
+(define-read-only (check-notification-alerts (owner principal) (passport-number (string-ascii 20)))
+    (let ((passport-data (map-get? passports { owner: owner, passport-number: passport-number }))
+          (notification-data (map-get? notification-preferences { owner: owner, passport-number: passport-number }))
+          (current-time (get-current-block)))
+        (match passport-data
+            passport-info
+            (match notification-data
+                notification-info
+                (let ((expiry-date (get expiry-date passport-info))
+                      (alert-threshold (get alert-days-before notification-info))
+                      (is-enabled (get enabled notification-info))
+                      (alert-time (- expiry-date alert-threshold)))
+                    (if (and is-enabled (>= current-time alert-time) (< current-time expiry-date))
+                        (ok { alert: true, days-remaining: (- expiry-date current-time) })
+                        (ok { alert: false, days-remaining: (- expiry-date current-time) })
+                    )
+                )
+                (ok { alert: false, days-remaining: (- (get expiry-date passport-info) current-time) })
+            )
+            ERR_PASSPORT_NOT_FOUND
+        )
+    )
+)
+
+(define-read-only (get-all-notifications (owner principal))
+    (let ((passport-list (default-to (list) (map-get? user-passports owner))))
+        (ok (map get-notification-data-for-passport passport-list))
+    )
+)
+
+(define-private (get-notification-data-for-passport (passport-number (string-ascii 20)))
+    (let ((alert-result (check-notification-alerts tx-sender passport-number)))
+        (match alert-result
+            alert-info { passport-number: passport-number, notification-data: alert-info }
+            error-code { passport-number: passport-number, notification-data: { alert: false, days-remaining: u0 } }
+        )
     )
 )
