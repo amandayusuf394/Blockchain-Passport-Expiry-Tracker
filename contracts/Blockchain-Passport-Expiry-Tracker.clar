@@ -304,3 +304,85 @@
         )
     )
 )
+
+
+(define-constant ERR_ACCESS_DENIED (err u107))
+
+(define-map passport-authorizations
+    { owner: principal, passport-number: (string-ascii 20), authorized-viewer: principal }
+    { granted-at: uint, expires-at: uint, is-active: bool }
+)
+
+(define-data-var total-authorizations uint u0)
+
+(define-public (grant-access
+    (passport-number (string-ascii 20))
+    (authorized-viewer principal)
+    (duration uint)
+)
+    (let ((passport-exists (is-some (map-get? passports { owner: tx-sender, passport-number: passport-number })))
+          (current-time (get-current-block))
+          (expiry-time (+ current-time duration)))
+        (asserts! passport-exists ERR_PASSPORT_NOT_FOUND)
+        (asserts! (> duration u0) ERR_INVALID_EXPIRY_DATE)
+        (asserts! (not (is-eq tx-sender authorized-viewer)) ERR_UNAUTHORIZED)
+        
+        (map-set passport-authorizations
+            { owner: tx-sender, passport-number: passport-number, authorized-viewer: authorized-viewer }
+            { granted-at: current-time, expires-at: expiry-time, is-active: true }
+        )
+        (var-set total-authorizations (+ (var-get total-authorizations) u1))
+        (ok true)
+    )
+)
+
+(define-public (revoke-access
+    (passport-number (string-ascii 20))
+    (authorized-viewer principal)
+)
+    (let ((auth-data (map-get? passport-authorizations 
+                      { owner: tx-sender, passport-number: passport-number, authorized-viewer: authorized-viewer })))
+        (asserts! (is-some auth-data) ERR_PASSPORT_NOT_FOUND)
+        
+        (match auth-data
+            auth-info
+            (begin
+                (map-set passport-authorizations
+                    { owner: tx-sender, passport-number: passport-number, authorized-viewer: authorized-viewer }
+                    (merge auth-info { is-active: false })
+                )
+                (ok true)
+            )
+            ERR_PASSPORT_NOT_FOUND
+        )
+    )
+)
+
+(define-read-only (check-access-permission
+    (owner principal)
+    (passport-number (string-ascii 20))
+    (viewer principal)
+)
+    (if (is-eq owner viewer)
+        (ok true)
+        (let ((auth-data (map-get? passport-authorizations 
+                          { owner: owner, passport-number: passport-number, authorized-viewer: viewer }))
+              (current-time (get-current-block)))
+            (match auth-data
+                auth-info
+                (ok (and (get is-active auth-info) (< current-time (get expires-at auth-info))))
+                (ok false)
+            )
+        )
+    )
+)
+
+(define-read-only (get-passport-with-auth
+    (owner principal)
+    (passport-number (string-ascii 20))
+)
+    (let ((has-permission (unwrap! (check-access-permission owner passport-number tx-sender) ERR_ACCESS_DENIED)))
+        (asserts! has-permission ERR_ACCESS_DENIED)
+        (ok (map-get? passports { owner: owner, passport-number: passport-number }))
+    )
+)
