@@ -9,6 +9,9 @@
 
 (define-constant ERR_INVALID_NOTIFICATION_DAYS (err u106))
 
+(define-constant ERR_INVALID_TRAVEL_DATES (err u108))
+(define-constant ERR_INVALID_COUNTRY_CODE (err u109))
+
 (define-map passports
     { owner: principal, passport-number: (string-ascii 20) }
     {
@@ -385,4 +388,73 @@
         (asserts! has-permission ERR_ACCESS_DENIED)
         (ok (map-get? passports { owner: owner, passport-number: passport-number }))
     )
+)
+
+
+(define-map travel-history
+    { owner: principal, passport-number: (string-ascii 20), trip-id: uint }
+    {
+        destination-country: (string-ascii 3),
+        departure-date: uint,
+        arrival-date: uint,
+        purpose: (string-ascii 50),
+        logged-at: uint
+    }
+)
+
+(define-map passport-trip-count
+    { owner: principal, passport-number: (string-ascii 20) }
+    uint
+)
+
+(define-public (log-travel
+    (passport-number (string-ascii 20))
+    (destination-country (string-ascii 3))
+    (departure-date uint)
+    (arrival-date uint)
+    (purpose (string-ascii 50))
+)
+    (let ((passport-exists (is-some (map-get? passports { owner: tx-sender, passport-number: passport-number })))
+          (current-time (get-current-block))
+          (current-trip-count (default-to u0 (map-get? passport-trip-count 
+                                { owner: tx-sender, passport-number: passport-number })))
+          (new-trip-id (+ current-trip-count u1)))
+        (asserts! passport-exists ERR_PASSPORT_NOT_FOUND)
+        (asserts! (> (len destination-country) u0) ERR_INVALID_COUNTRY_CODE)
+        (asserts! (> arrival-date departure-date) ERR_INVALID_TRAVEL_DATES)
+        (asserts! (<= departure-date current-time) ERR_INVALID_TRAVEL_DATES)
+        
+        (map-set travel-history
+            { owner: tx-sender, passport-number: passport-number, trip-id: new-trip-id }
+            {
+                destination-country: destination-country,
+                departure-date: departure-date,
+                arrival-date: arrival-date,
+                purpose: purpose,
+                logged-at: current-time
+            }
+        )
+        
+        (map-set passport-trip-count
+            { owner: tx-sender, passport-number: passport-number }
+            new-trip-id
+        )
+        
+        (ok new-trip-id)
+    )
+)
+
+(define-read-only (get-travel-record
+    (owner principal)
+    (passport-number (string-ascii 20))
+    (trip-id uint)
+)
+    (ok (map-get? travel-history { owner: owner, passport-number: passport-number, trip-id: trip-id }))
+)
+
+(define-read-only (get-trip-count
+    (owner principal)
+    (passport-number (string-ascii 20))
+)
+    (ok (default-to u0 (map-get? passport-trip-count { owner: owner, passport-number: passport-number })))
 )
